@@ -1,6 +1,28 @@
 import folder_paths
+from server import PromptServer
 
 from . import wildcards
+
+
+def _select_source(kwargs):
+    """Returns (text to expand, expanded_at_runtime).
+
+    The on-prompt hook (server.py) expands wildcard_text before queueing and
+    switches mode to 'reproduce'. If mode is still 'populate' here, the hook
+    could not do it -- wildcard_text is linked from another node (its value
+    only exists now) or a linked seed could not be resolved -- so expand the
+    runtime wildcard_text instead of the stale populated_text.
+    """
+    if kwargs.get('mode') == 'populate':
+        return kwargs['wildcard_text'], True
+    return kwargs['populated_text'], False
+
+
+def _send_populated_feedback(kwargs, text):
+    node_id = kwargs.get('unique_id')
+    if node_id is None:
+        return
+    PromptServer.instance.send_sync("yoshiaki-node-feedback", {"node_id": str(node_id), "widget_name": "populated_text", "type": "STRING", "value": text})
 
 
 class YoshiakiWildcardProcessor:
@@ -16,12 +38,14 @@ class YoshiakiWildcardProcessor:
                 }),
             "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "Determines the random seed to be used for wildcard processing."}),
             "Select to add Wildcard": (["Select the Wildcard to add to the text"],),
-        }}
+        },
+        "hidden": {"unique_id": "UNIQUE_ID"},
+        }
 
     CATEGORY = "yoshiaki-comfy/Prompt"
 
     DESCRIPTION = ("The 'YoshiakiWildcardProcessor' processes text prompts written in wildcard syntax and outputs the processed text prompt.\n\n"
-                   "TIP: Before the workflow is executed, the processing result of 'wildcard_text' is displayed in 'populated_text', and the populated text is saved along with the workflow. If you want to use a seed converted as input, write the prompt directly in 'populated_text' instead of 'wildcard_text', and set the mode to 'fixed'.")
+                   "TIP: Before the workflow is executed, the processing result of 'wildcard_text' is displayed in 'populated_text', and the populated text is saved along with the workflow. If 'wildcard_text' is connected from another node (or the seed cannot be resolved before queueing), the expansion happens at execution time instead, and the result is shown in 'populated_text' afterwards.")
 
     RETURN_TYPES = ("STRING", )
     RETURN_NAMES = ("processed text",)
@@ -32,7 +56,10 @@ class YoshiakiWildcardProcessor:
         return wildcards.process(**kwargs)
 
     def doit(self, *args, **kwargs):
-        populated_text = wildcards.process(text=kwargs['populated_text'], seed=kwargs['seed'])
+        source, at_runtime = _select_source(kwargs)
+        populated_text = wildcards.process(text=source, seed=kwargs['seed'])
+        if at_runtime:
+            _send_populated_feedback(kwargs, populated_text)
         return (populated_text, )
 
 
@@ -51,12 +78,14 @@ class YoshiakiWildcardEncode:
             "Select to add LoRA": (["Select the LoRA to add to the text"] + folder_paths.get_filename_list("loras"), ),
             "Select to add Wildcard": (["Select the Wildcard to add to the text"], ),
             "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "Determines the random seed to be used for wildcard processing."}),
-        }}
+        },
+        "hidden": {"unique_id": "UNIQUE_ID"},
+        }
 
     CATEGORY = "yoshiaki-comfy/Prompt"
 
     DESCRIPTION = ("The 'YoshiakiWildcardEncode' node processes text prompts written in wildcard syntax and outputs them as conditioning. It also supports LoRA syntax (<lora:name>, <lora:name:weight>, <lora:name:model_weight:clip_weight>), with the applied LoRA reflected in the model's output.\n\n"
-                   "TIP: Before the workflow is executed, the processing result of 'wildcard_text' is displayed in 'populated_text', and the populated text is saved along with the workflow. If you want to use a seed converted as input, write the prompt directly in 'populated_text' instead of 'wildcard_text', and set the mode to 'fixed'.")
+                   "TIP: Before the workflow is executed, the processing result of 'wildcard_text' is displayed in 'populated_text', and the populated text is saved along with the workflow. If 'wildcard_text' is connected from another node (or the seed cannot be resolved before queueing), the expansion happens at execution time instead, and the result is shown in 'populated_text' afterwards.")
 
     RETURN_TYPES = ("MODEL", "CLIP", "CONDITIONING", "STRING")
     RETURN_NAMES = ("model", "clip", "conditioning", "populated_text")
@@ -71,9 +100,11 @@ class YoshiakiWildcardEncode:
         return wildcards.get_wildcard_list()
 
     def doit(self, *args, **kwargs):
-        populated = kwargs['populated_text']
+        source, at_runtime = _select_source(kwargs)
         processed = []
-        model, clip, conditioning = wildcards.process_with_loras(wildcard_opt=populated, model=kwargs['model'], clip=kwargs['clip'], seed=kwargs['seed'], processed=processed)
+        model, clip, conditioning = wildcards.process_with_loras(wildcard_opt=source, model=kwargs['model'], clip=kwargs['clip'], seed=kwargs['seed'], processed=processed)
+        if at_runtime:
+            _send_populated_feedback(kwargs, processed[0])
         return model, clip, conditioning, processed[0]
 
 

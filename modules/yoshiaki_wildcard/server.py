@@ -54,6 +54,12 @@ def onprompt_populate_wildcards(json_data):
         if 'class_type' in v and (v['class_type'] == 'YoshiakiWildcardEncode' or v['class_type'] == 'YoshiakiWildcardProcessor'):
             inputs = v['inputs']
 
+            if inputs['mode'] == 'populate' and not isinstance(inputs.get('wildcard_text'), str):
+                # wildcard_text is linked from another node (e.g. PromptTranslator):
+                # its value doesn't exist until execution. Leave mode as 'populate'
+                # so doit() expands the runtime wildcard_text instead.
+                continue
+
             if inputs['mode'] == 'populate' and isinstance(inputs['populated_text'], str):
                 if isinstance(inputs['seed'], list):
                     try:

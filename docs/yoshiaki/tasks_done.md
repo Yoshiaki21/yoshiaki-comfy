@@ -24,6 +24,27 @@
 
 ---
 
+## タスク: YoshiakiWildcardEncode / Processor で、他ノードから接続した wildcard_text も展開する
+
+- **完了日**: 2026-11-30
+- **動作確認**: ✅済み（2026-11-30 ユーザーが実機確認）
+- **新規ファイル**: なし
+- **修正ファイル**:
+  - `modules/yoshiaki_wildcard/server.py` : `wildcard_text`がリンクのときはonpromptフックでの展開をスキップ
+  - `modules/yoshiaki_wildcard/nodes.py` : `mode == populate`のまま実行時に届いたら`wildcard_text`を展開元にする。hidden入力`unique_id`追加、DESCRIPTIONのTIP更新
+  - `CLAUDE.md` : 本ノードの説明に実行時展開を追記
+- **変更内容**:
+  - 症状: `Yoshiaki-PromptTranslator`の`combined_prompt`を`wildcard_text`に接続すると、ワイルドカードが展開されず、`populated_text`に残っていた前回の値がそのまま使われていた
+  - 原因: `populate`の展開はキュー投入前のonpromptフックでしか行われない。リンクされた`wildcard_text`はprompt JSON上`[node_id, slot]`で、`wildcards.process()`が例外を出し（`onprompt`が握りつぶしてログのみ）、`populated_text`が更新されなかった。そもそもキュー投入時点ではLLMは未実行なので、フックで展開するのは不可能
+  - 対応: フックは展開に成功すると`mode`を`reproduce`に書き換えるため、実行時に`mode == populate`のまま届いた場合は「フックで展開できなかった」と判定し、実行時の`wildcard_text`を`process()`／`process_with_loras()`で展開する。結果は既存の`yoshiaki-node-feedback`で`populated_text`欄に表示（JS変更なし）
+  - リンクの`wildcard_text`はフックで明示的にスキップし、例外ログが出ないようにした
+- **備考**:
+  - 手入力（非リンク）の`wildcard_text`の挙動は従来どおり（フックで展開→`reproduce`）
+  - seedがリンクでフックが解決できなかった場合も実行時展開になる（従来は古い`populated_text`を使っていた）
+  - `YoshiakiSaveImageJXL`のプロンプト自動取得はキュー投入時点のprompt JSONの`populated_text`を読むため、このフローでは古い値が記録される。WildcardEncodeの`populated_text`出力をSave JXLの`positive_text`へ接続すれば正しい値が入る
+
+---
+
 ## タスク: YoshiakiLoadImageJXL で PNG/JPG も読み込めるようにする
 
 - **完了日**: 2026-11-28

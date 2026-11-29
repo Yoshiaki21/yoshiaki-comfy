@@ -30,6 +30,8 @@
   - ワイルドカードファイルの置き場所は`wildcards/`フォルダがデフォルト。ルート直下に`yoshiaki-wildcard.ini`を作り`custom_wildcards`キーで別フォルダを指定すると、そちらのみを参照する（custom-onlyモード）
 - **備考**:
   - 元のImpact-Packと異なり、ワイルドカード内容は毎回ディスクから読み直す（no-cache固定、キャッシュ設定なし）
+  - **`wildcard_text`を他ノード（`Yoshiaki-PromptTranslator`の`combined_prompt`等）から接続した場合は、実行時に展開する**（2026-11-30変更）。`populate`の展開は本来キュー投入前のonpromptフックで行うが、接続された値はその時点で存在しないため、フックはスキップして`mode`を`populate`のまま残し、`doit`が「`mode == populate`のまま届いた＝フックで展開できなかった」と判定して実行時の`wildcard_text`を展開する（seedがリンクでフックが解決できなかった場合も同様）。展開結果は実行後に`populated_text`欄へ表示される。それ以前は前回の`populated_text`がそのまま使われ、ワイルドカードが展開されなかった
+  - 上記の実行時展開を使うフローでは、`YoshiakiSaveImageJXL`のプロンプト自動取得（キュー投入時点の`populated_text`を読む）が古い値になる。WildcardEncodeの`populated_text`出力をSave JXLの`positive_text`に接続すること
   - Inspire Pack連携（LBW=構文）・nunchaku専用ローダー連携（LOADER=構文）は含まれていない（未使用のため意図的に省略）
   - `class_type`名を`YoshiakiWildcardProcessor`/`YoshiakiWildcardEncode`にしているため、元のComfyUI-Impact-Packと同時にインストールしてもノード名は衝突しない
   - 配布予定なし、個人利用限定
