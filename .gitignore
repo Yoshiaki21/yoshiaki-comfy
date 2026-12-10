@@ -224,6 +224,9 @@ __marimo__/
 /yoshiaki-llm.ini
 /yoshiaki-llm.ini.*.tmp
 
+# yoshiaki-comfy: named LLM servers for the llama_server combo (hand-edited, see the .example)
+/yoshiaki-llm-servers.txt
+
 # yoshiaki-comfy: YoshiakiResolutionLatent presets (created from the .example on first start, then hand-edited)
 /yoshiaki-resolution-latent.toml
 

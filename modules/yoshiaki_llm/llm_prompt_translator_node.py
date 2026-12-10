@@ -8,6 +8,7 @@ from .llm_common import (
     DEFAULT_MAX_RETRIES, MIN_VALID_RESPONSE_CHARS,
     REASON_PARSE_FORMAT, REASON_TIMEOUT,
     resolve_model_list, resolve_startup_server, get_model_context_window,
+    resolve_server, server_choices,
     list_system_prompt_files,
     parse_system_prompt_file, build_chat_payload, request_chat_completion,
     extract_response_text, strip_thinking, classify_parse_failure, classify_error,
@@ -77,6 +78,8 @@ class YoshiakiPromptTranslator:
         # 翻訳ノードは画像を扱わないため、画像対応モデルへの絞り込みは行わない
         # （vision_only は既定の False のまま）。
         model_list, _ok = resolve_model_list(startup_host, startup_port)
+        # 名前付きサーバー一覧（yoshiaki-llm-servers.txt）。llm_caption_node.py と同じ仕組み。
+        server_list, default_server = server_choices(startup_host, startup_port)
 
         system_prompt_files = list_system_prompt_files(TRANSLATION_SYSTEM_PROMPTS_DIR)
         if not system_prompt_files:
@@ -91,9 +94,12 @@ class YoshiakiPromptTranslator:
                 "japanese_prompt": ("STRING", {"multiline": True, "default": "",
                     "tooltip": "翻訳が必要な日本語本文。"}),
                 "system_prompt_file": (system_prompt_files,),
-                "lemonade_host": ("STRING", {"default": startup_host}),
-                "lemonade_port": ("INT", {"default": startup_port, "min": 1, "max": 65535}),
-                "lemonade_api_key": ("STRING", {"default": ""}),
+                "llama_server": (server_list, {"default": default_server,
+                    "tooltip": "yoshiaki-llm-servers.txt に書いた名前で接続先を選ぶ。"
+                               "(manual) のときは llama_host / llama_port を使う。"}),
+                "llama_host": ("STRING", {"default": startup_host}),
+                "llama_port": ("INT", {"default": startup_port, "min": 1, "max": 65535}),
+                "llama_api_key": ("STRING", {"default": ""}),
                 "model": (model_list,),
                 "enable_thinking": ("BOOLEAN", {"default": True}),
                 "temperature": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 2.0, "step": 0.05,
@@ -119,25 +125,28 @@ class YoshiakiPromptTranslator:
     # 別のサーバーを指していると実在するモデル名でもキュー投入時の検証で弾かれ、
     # その出力系統が黙って捨てられる。`model` だけを宣言すること（`**kwargs` を付けると
     # 他の入力の範囲チェック・コンボ検証まで無効になる）。
+    # llama_server も同じ理由で外す（2026-12-10。名前をサーバー一覧から消しても弾かれないように）。
     @classmethod
-    def VALIDATE_INPUTS(cls, model):
+    def VALIDATE_INPUTS(cls, model, llama_server):
         return True
 
     @classmethod
-    def IS_CHANGED(cls, fixed_tags, japanese_prompt, system_prompt_file, lemonade_host,
-                   lemonade_port, lemonade_api_key, model, enable_thinking, temperature,
+    def IS_CHANGED(cls, fixed_tags, japanese_prompt, system_prompt_file, llama_server, llama_host,
+                   llama_port, llama_api_key, model, enable_thinking, temperature,
                    max_tokens, timeout_sec, always_regenerate, log_prompt,
                    max_retries=DEFAULT_MAX_RETRIES):
         if always_regenerate:
             return float("nan")
         return False
 
-    def translate(self, fixed_tags, japanese_prompt, system_prompt_file, lemonade_host,
-                  lemonade_port, lemonade_api_key, model, enable_thinking, temperature,
+    def translate(self, fixed_tags, japanese_prompt, system_prompt_file, llama_server, llama_host,
+                  llama_port, llama_api_key, model, enable_thinking, temperature,
                   max_tokens, timeout_sec, always_regenerate=False, log_prompt=False,
                   max_retries=DEFAULT_MAX_RETRIES):
         run_started = time.monotonic()
         max_retries = resolve_max_retries(max_retries)
+        llama_host, llama_port = resolve_server(
+            llama_server, llama_host, llama_port, "[YoshiakiPromptTranslator]")
         log_dir = ensure_log_dir_at(LOG_DIR_NAME)
 
         if system_prompt_file == FALLBACK_SYSTEM_PROMPT_LABEL:
@@ -161,7 +170,7 @@ class YoshiakiPromptTranslator:
             return (combine_final_prompt(fixed_tags, ""), "")
 
         max_context_window = get_model_context_window(
-            lemonade_host, lemonade_port, lemonade_api_key, model
+            llama_host, llama_port, llama_api_key, model
         )
 
         write_log(log_dir, f"RUN model={model} mode={output_mode} prompt={system_prompt_file}")
@@ -195,7 +204,7 @@ class YoshiakiPromptTranslator:
             try:
                 request_started = time.monotonic()
                 response_payload = request_chat_completion(
-                    lemonade_host, lemonade_port, lemonade_api_key, payload, timeout_sec,
+                    llama_host, llama_port, llama_api_key, payload, timeout_sec,
                     request_id=request_id
                 )
                 elapsed = time.monotonic() - request_started
@@ -216,7 +225,7 @@ class YoshiakiPromptTranslator:
                 write_log(log_dir,
                           f"RETRY attempt={attempt}/{max_retries} reason={reason} detail={e}")
                 if reason == REASON_TIMEOUT:
-                    cancel_request(log_dir, lemonade_host, lemonade_port, lemonade_api_key, request_id)
+                    cancel_request(log_dir, llama_host, llama_port, llama_api_key, request_id)
                 if attempt == max_retries:
                     print(f"[YoshiakiPromptTranslator] FAILED: {reason}")
                     write_log(log_dir, f"FAILED reason={reason} ({max_retries} attempts exhausted)",

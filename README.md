@@ -197,7 +197,8 @@ custom_wildcards = D:\GitHub_data\ComfyUI-Impact-Pack\wildcards
 | `reference_tags`（任意） | STRING | 衣装LoRA用。`caption_training_costume.txt`を使うときに、可変にしたい要素の生成時に使ったプロンプトを入力する（空欄時はテキストエリア内に「system pronptのcaption_training_costumeを使用する際に使用し、可変したい要素の生成時に使ったプロントを入力」と薄く表示される）。`caption_training_both_2char_v2.txt`使用時は、2人目キャラクターの識別情報欄として転用する（詳細は下記「2人キャラクターのキャプション生成」参照）。`caption_training_both_1char_set_v2.txt`使用時は、衣装タグと除外するタグの欄として使う（詳細は下記「キャラ＋固定衣装のキャプション生成」参照） |
 | `trigger_word` | STRING | 学習用データセットのトリガーワード（任意。指定するとタグ列の先頭に必ず挿入される） |
 | `system_prompt_file` | COMBO | [`system_prompts/`](modules/yoshiaki_llm/system_prompts) フォルダ内の `.txt` から選択 |
-| `lemonade_host` / `lemonade_port` / `lemonade_api_key` | STRING/INT/STRING | LLMサーバーのAPI接続先（Lemonade Server / llama-server のどちらでも可。ウィジェット名は保存済みワークフローとの互換のため`lemonade_`のまま） |
+| `llama_server` | COMBO | 接続先を名前で選ぶ（[名前付きサーバー一覧](#名前付きサーバー一覧yoshiaki-llm-serverstxt)）。`(manual)`のときは下の`llama_host`/`llama_port`を使う。名前を選ぶと`llama_host`/`llama_port`に値が入りグレーアウトする |
+| `llama_host` / `llama_port` / `llama_api_key` | STRING/INT/STRING | LLMサーバーのAPI接続先（llama-server。Lemonade Server にも接続できる）。2026-12-10に`lemonade_*`から改名 |
 | `model` | COMBO | 接続先から取得したモデル一覧。**llama-server接続時は画像入力に対応したモデルのみ**が表示される |
 | `temperature` | FLOAT | 既定値`0`。**0のときはリクエストに含めず、サーバー側の設定（llama-serverの`presets.ini`等）の値を使う**。0より大きい値を入れたときだけその値を送る（詳細は下記「temperature / top_p の扱い」） |
 | `max_tokens` / `timeout_sec` / `max_retries` 等 | — | 生成パラメータ・リトライ回数の設定 |
@@ -223,9 +224,24 @@ custom_wildcards = D:\GitHub_data\ComfyUI-Impact-Pack\wildcards
 
 ### 前提条件
 
-- LAN上（またはlocalhost）で **Lemonade Server** または **llama-server**（llama.cpp）が起動している必要があります。既定の接続先は開発時の環境に合わせたLAN内IPになっているため、`lemonade_host` / `lemonade_port` ウィジェットで自分の環境に合わせて変更してください。サーバーの種別は `/v1/models` の応答から自動判別されるため、切り替え用の設定項目はありません
-- `model` の候補は、ノードの `lemonade_host` / `lemonade_port` を変更したとき・「Refresh Models」ボタンを押したとき・ワークフロー読み込み直後に再取得されます。再取得の結果はComfyUIのログに `[yoshiaki-comfy LLM] モデル一覧を更新しました (http://<host>:<port>, 画像対応モデルのみ): N件` のように出ます
-- ComfyUI起動時・ブラウザF5時・キュー投入時のモデル一覧は、**最後に再取得へ成功した接続先**に対して取得されます。この接続先はリポジトリ直下の `yoshiaki-llm.ini`（自動生成・`.gitignore` 対象）に記録され、記録が無い場合のみ `modules/yoshiaki_llm/llm_common.py` の `DEFAULT_LEMONADE_HOST` / `DEFAULT_LEMONADE_PORT` が使われます。そのため、ノードの接続先を変えて一度モデル一覧が更新されれば、次回の起動・F5以降はその接続先が使われます（`api_key` はファイルに保存されません）
+- LAN上（またはlocalhost）で **Lemonade Server** または **llama-server**（llama.cpp）が起動している必要があります。既定の接続先は開発時の環境に合わせたLAN内IPになっているため、`llama_host` / `llama_port` ウィジェット、または `llama_server`（下記の名前付きサーバー一覧）で自分の環境に合わせて変更してください。サーバーの種別は `/v1/models` の応答から自動判別されるため、切り替え用の設定項目はありません
+- `model` の候補は、ノードの `llama_server` / `llama_host` / `llama_port` を変更したとき・「Refresh Models」ボタンを押したとき・ワークフロー読み込み直後に再取得されます。再取得の結果はComfyUIのログに `[yoshiaki-comfy LLM] モデル一覧を更新しました (http://<host>:<port>, 画像対応モデルのみ): N件` のように出ます
+- ComfyUI起動時・ブラウザF5時・キュー投入時のモデル一覧は、**最後に再取得へ成功した接続先**に対して取得されます。この接続先はリポジトリ直下の `yoshiaki-llm.ini`（自動生成・`.gitignore` 対象）に記録され、記録が無い場合のみ `modules/yoshiaki_llm/llm_common.py` の `DEFAULT_LLAMA_HOST` / `DEFAULT_LLAMA_PORT` が使われます。そのため、ノードの接続先を変えて一度モデル一覧が更新されれば、次回の起動・F5以降はその接続先が使われます（`api_key` はファイルに保存されません）
+
+### 名前付きサーバー一覧（yoshiaki-llm-servers.txt）
+
+リポジトリ直下に `yoshiaki-llm-servers.txt`（`.gitignore` 対象）を置くと、`llama_server` コンボから名前で接続先を選べます。[`yoshiaki-llm-servers.txt.example`](yoshiaki-llm-servers.txt.example) をコピーして作ってください。`YoshiakiPromptTranslator` と共通です。
+
+```
+# コメント行・空行は無視
+192.168.85.54:8080 8060S
+192.168.85.57:8080 main pc
+```
+
+- 1行1サーバーで、最初の空白までが `host:port`、残りがコンボに出る名前（名前の途中の空白も可）
+- 書式が正しくない行・名前が重複した行（後のほう）は読み飛ばし、ComfyUIのログに出ます
+- ファイルを書き換えたら「Refresh Models」ボタン（またはブラウザF5）でコンボの選択肢が更新されます
+- 実行時は名前からファイルを読み直すため、アドレスを書き換えても名前を選び直す必要はありません。名前がファイルから消えていた場合は警告を出し、`llama_host` / `llama_port` に残っている値で実行します
 - 同じ種類のノードを複数置いて別々のサーバーへ向けた場合、`yoshiaki-llm.ini` に残るのは最後に更新に成功した1つだけです。ただし `model` の値でキュー投入が弾かれることはありません（ノード側で `model` をコンボの厳密一致検証から外しているため）
 - 本ノードは画像を必須入力とするため、モデルごとの対応modality情報を返すサーバー（llama-server）に接続した場合は、`model` コンボに画像入力対応モデルだけを表示します。Lemonade はこの情報を返さないため全モデルが表示されます
 - ComfyUI-Impact-Pack等のような他のカスタムノードパックへのコード依存はありません（`tags`入力にWD14 Taggerを繋ぐのはワークフロー上の運用であり、コード上の依存ではありません）
@@ -397,7 +413,8 @@ hikari_mz, 1girl, solo, racing outfit, cowboy shot, standing, smile, closed eyes
 | `fixed_tags` | STRING | 翻訳不要の固定タグ（品質タグ・`score_1`〜`3`・`1girl`/`solo`等）。そのまま最終出力の先頭に使われる。空欄可 |
 | `japanese_prompt` | STRING | 翻訳が必要な日本語本文 |
 | `system_prompt_file` | COMBO | [`system_prompts_translate/`](modules/yoshiaki_llm/system_prompts_translate) フォルダ内の `.txt` から選択。`YoshiakiLLMCaptionGenerator`用の`system_prompts/`とは別フォルダで、互いのファイルは混在しない |
-| `lemonade_host` / `lemonade_port` / `lemonade_api_key` | STRING/INT/STRING | LLMサーバーのAPI接続先（Lemonade Server / llama-server のどちらでも可） |
+| `llama_server` | COMBO | 接続先を名前で選ぶ（[名前付きサーバー一覧](#名前付きサーバー一覧yoshiaki-llm-serverstxt)）。`(manual)`のときは下の`llama_host`/`llama_port`を使う。名前を選ぶと`llama_host`/`llama_port`に値が入りグレーアウトする |
+| `llama_host` / `llama_port` / `llama_api_key` | STRING/INT/STRING | LLMサーバーのAPI接続先（llama-server。Lemonade Server にも接続できる）。2026-12-10に`lemonade_*`から改名 |
 | `model` | COMBO | 接続先から取得したモデル一覧（本ノードは画像を扱わないため絞り込みはせず全件表示） |
 | `temperature` | FLOAT | 既定値`0`。0のときは送らずサーバー側の設定値を使う（`YoshiakiLLMCaptionGenerator`の「temperature / top_p の扱い」と共通。`top_p`も送らない） |
 | `max_tokens` / `timeout_sec` / `max_retries` 等 | — | 生成パラメータ・リトライ回数の設定 |

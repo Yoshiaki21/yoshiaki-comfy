@@ -8,19 +8,19 @@ import time
 import urllib.error
 import urllib.request
 
-# lemonade_host / lemonade_port ウィジェットの既定値であると同時に、
+# llama_host / llama_port ウィジェットの既定値であると同時に、
 # INPUT_TYPES がモデル一覧を取りに行く先でもある。INPUT_TYPES はクラスメソッドで
 # ノード個別のウィジェット値を見られないため、**ここを実在するサーバーに向けておかないと**
 # ComfyUI起動時・ブラウザF5時のモデル一覧取得が必ず失敗し、`model` コンボが
 # FALLBACK_MODEL_LABEL 1件だけになる（ノードごとの正しい一覧は js/yoshiaki-llm.js の
 # 再取得で入るが、それまでは空振りし、ログにも接続エラーが並ぶ）。
 # 2026-09-19: Lemonade Server(13305) から llama-server(8080) へ移行したため既定値を変更。
-DEFAULT_LEMONADE_HOST = "192.168.85.57"
-DEFAULT_LEMONADE_PORT = 8080
+DEFAULT_LLAMA_HOST = "192.168.85.57"
+DEFAULT_LLAMA_PORT = 8080
 
 # 最後にモデル一覧の取得へ成功した接続先の記録先（2026-09-19 追加）。
 # INPUT_TYPES はノード個別のウィジェット値を見られないため、ここに残した値を次回以降使い、
-# 無ければ上の DEFAULT_LEMONADE_* へフォールバックする（resolve_startup_server 参照）。
+# 無ければ上の DEFAULT_LLAMA_* へフォールバックする（resolve_startup_server 参照）。
 #
 # yoshiaki-wildcard.ini と同居させず別ファイルにしているのは、あちらが手書きの設定ファイルで、
 # configparser で書き戻すとユーザーが書いたコメント行が消えてしまうため
@@ -35,8 +35,15 @@ LAST_SERVER_INI_HEADER = (
     "# ComfyUI起動時・ブラウザF5時・キュー投入時に INPUT_TYPES が参照する接続先を記録します。\n"
     "# api_key は平文で残さないため意図的に保存していません。\n"
 )
+# 名前付きサーバー一覧（2026-12-10 追加）。手書きファイルで、ノードからは書き戻さない
+# （自動生成の yoshiaki-llm.ini と分けているのは上と同じ理由）。1行1サーバーで
+# "host:port 名前"。# で始まる行と空行は無視する。read_named_servers 参照。
+NAMED_SERVERS_PATH = os.path.abspath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "yoshiaki-llm-servers.txt"))
+# llama_server コンボの「名前を使わず llama_host / llama_port をそのまま使う」選択肢
+MANUAL_SERVER_LABEL = "(manual)"
 MODELS_FETCH_TIMEOUT_SEC = 3
-FALLBACK_MODEL_LABEL = "(Lemonade Server unavailable - check host/port)"
+FALLBACK_MODEL_LABEL = "(llama-server unavailable - check host/port)"
 
 # system_prompts系フォルダはノードごとに分離する。
 # キャプションノード用（既存のパスをそのまま維持）と翻訳ノード用（新規）の2つ。
@@ -186,7 +193,7 @@ def read_last_server():
     """最後にモデル一覧の取得へ成功した接続先を (host, port) で返す。
 
     ファイルが無い／壊れている／値が不正な場合は (None, None) を返し、
-    呼び出し側が DEFAULT_LEMONADE_* へフォールバックする。
+    呼び出し側が DEFAULT_LLAMA_* へフォールバックする。
     INPUT_TYPES から呼ばれる＝ComfyUI起動中とキュー投入のたびに評価されるため、
     例外は決して外に出さないこと。
     """
@@ -206,14 +213,14 @@ def read_last_server():
 def resolve_startup_server():
     """INPUT_TYPES が使う接続先を (host, port) で返す。
 
-    記録があればそれを、無ければ DEFAULT_LEMONADE_* を使う。
+    記録があればそれを、無ければ DEFAULT_LLAMA_* を使う。
     ここでファイルを読むコストは毎回発生するが、同じ INPUT_TYPES の中で行う
     /v1/models のHTTP取得に比べれば無視できるため、キャッシュは持たせていない
     （キャッシュを持つと ini を更新しても再起動まで反映されない副作用の方が大きい）。
     """
     host, port = read_last_server()
     if host is None:
-        return DEFAULT_LEMONADE_HOST, DEFAULT_LEMONADE_PORT
+        return DEFAULT_LLAMA_HOST, DEFAULT_LLAMA_PORT
     return host, port
 
 
@@ -256,8 +263,98 @@ def save_last_server(host, port):
     return True
 
 
-def build_lemonade_base_url(host, port):
-    host = (host or DEFAULT_LEMONADE_HOST).strip()
+def parse_named_servers(text):
+    """サーバー一覧ファイルの中身を解析し、({名前: (host, port)}, [警告文]) を返す。
+
+    書式は1行1サーバーで "host:port 名前"。最初の空白までが host:port（最後の ":" で分ける）、
+    残りが名前（前後の空白は除き、途中の空白はそのまま）。# で始まる行と空行は無視する。
+    不正な行は読み飛ばして警告に入れる。名前が重複したら先にある行を使う。
+    """
+    servers = {}
+    warnings = []
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        address = parts[0]
+        name = parts[1].strip() if len(parts) > 1 else ""
+        host, sep, port_text = address.rpartition(":")
+        try:
+            port = int(port_text)
+        except ValueError:
+            port = 0
+        if not sep or not host or not 0 < port < 65536 or not name:
+            warnings.append(f"{lineno}行目を読み飛ばしました（書式は 'host:port 名前'）: {line}")
+            continue
+        if name == MANUAL_SERVER_LABEL:
+            warnings.append(f"{lineno}行目: 名前 '{name}' は予約済みのため使えません")
+            continue
+        if name in servers:
+            warnings.append(f"{lineno}行目: 名前 '{name}' が重複しているため先の行を使います")
+            continue
+        servers[name] = (host, port)
+    return servers, warnings
+
+
+def read_named_servers(log=True):
+    """名前付きサーバー一覧ファイルを読み、{名前: (host, port)} を返す（ファイル順）。
+
+    ファイルが無ければ空の dict。INPUT_TYPES から呼ばれるため例外は外に出さない。
+    毎回読み直す（キャッシュすると書き換えが再起動まで反映されないため）。
+    """
+    try:
+        with open(NAMED_SERVERS_PATH, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        if log:
+            print(f"[yoshiaki-comfy LLM] サーバー一覧を読めませんでした ({NAMED_SERVERS_PATH}): {e}")
+        return {}
+    servers, warnings = parse_named_servers(text)
+    if log:
+        for warning in warnings:
+            print(f"[yoshiaki-comfy LLM] {os.path.basename(NAMED_SERVERS_PATH)}: {warning}")
+    return servers
+
+
+def server_choices(startup_host, startup_port):
+    """llama_server コンボの (選択肢, 既定値) を返す。
+
+    既定値は、起動時の接続先（yoshiaki-llm.ini）と同じ host:port の名前があればその名前、
+    無ければ MANUAL_SERVER_LABEL。
+    """
+    servers = read_named_servers()
+    default = MANUAL_SERVER_LABEL
+    for name, address in servers.items():
+        if address == (startup_host, startup_port):
+            default = name
+            break
+    return [MANUAL_SERVER_LABEL] + list(servers), default
+
+
+def resolve_server(server_name, host, port, log_prefix="[yoshiaki-comfy LLM]"):
+    """実行時の接続先を (host, port) で返す。
+
+    server_name が MANUAL_SERVER_LABEL（または空）なら host / port をそのまま使う。
+    名前が指定されていればファイルを読み直して引く（ファイルを書き換えた後でも
+    ノードを選び直さずに新しい値が使われる）。名前がファイルに無ければ警告して
+    host / port（JS が最後に入れた値）で続行する。
+    """
+    if not server_name or server_name == MANUAL_SERVER_LABEL:
+        return host, port
+    servers = read_named_servers()
+    if server_name in servers:
+        return servers[server_name]
+    print(f"{log_prefix} WARNING: サーバー名 '{server_name}' が "
+          f"{os.path.basename(NAMED_SERVERS_PATH)} に見つかりません。"
+          f"llama_host / llama_port の値 ({host}:{port}) で続行します")
+    return host, port
+
+
+def build_base_url(host, port):
+    host = (host or DEFAULT_LLAMA_HOST).strip()
     return f"http://{host}:{port}/v1"
 
 
@@ -342,7 +439,7 @@ def _entry_supports_vision(entry):
     return VISION_MODALITY in modalities
 
 
-def fetch_models_info(host=DEFAULT_LEMONADE_HOST, port=DEFAULT_LEMONADE_PORT, api_key=""):
+def fetch_models_info(host=DEFAULT_LLAMA_HOST, port=DEFAULT_LLAMA_PORT, api_key=""):
     """/v1/models を1回だけ取得し、(entries, server_type) を返す。
 
     entries は {"id", "context_window", "supports_vision"} の dict のリスト。
@@ -352,7 +449,7 @@ def fetch_models_info(host=DEFAULT_LEMONADE_HOST, port=DEFAULT_LEMONADE_PORT, ap
     ここで例外を外に投げると ComfyUI 自体の起動が止まるため、失敗時は必ず
     ([], SERVER_TYPE_UNKNOWN) を返す。
     """
-    url = f"{build_lemonade_base_url(host, port)}/models"
+    url = f"{build_base_url(host, port)}/models"
     headers = {"Accept": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -401,7 +498,7 @@ def filter_vision_models(entries):
     return [entry["id"] for entry in entries if entry["supports_vision"] is not False]
 
 
-def resolve_model_list(host=DEFAULT_LEMONADE_HOST, port=DEFAULT_LEMONADE_PORT, api_key="",
+def resolve_model_list(host=DEFAULT_LLAMA_HOST, port=DEFAULT_LLAMA_PORT, api_key="",
                        vision_only=False):
     """`model` コンボへ出す一覧を、空だったときの表示ラベルまで含めて決める。
 
@@ -578,7 +675,7 @@ def request_chat_completion(host, port, api_key, payload, timeout_sec, request_i
     例外はそのまま呼び出し元（7.1 のリトライ処理）へ送出する。
     `timeout_sec` は「総経過時間」の上限として扱う（read_sse_completion 参照）。
     """
-    host = (host or DEFAULT_LEMONADE_HOST).strip()
+    host = (host or DEFAULT_LLAMA_HOST).strip()
     url = f"http://{host}:{port}{CHAT_COMPLETIONS_PATH}"
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if api_key:
@@ -877,7 +974,7 @@ def cancel_request(log_dir, host, port, api_key, request_id):
                   f"CANCEL_SKIPPED request_id={request_id} reason=no_endpoint_configured")
         return False
 
-    host = (host or DEFAULT_LEMONADE_HOST).strip()
+    host = (host or DEFAULT_LLAMA_HOST).strip()
     url = f"http://{host}:{port}{LEMONADE_CANCEL_PATH}"
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:

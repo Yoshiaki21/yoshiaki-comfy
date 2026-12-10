@@ -1,0 +1,16 @@
+# yoshiaki-comfy LLM server list
+#
+# Copy this file to "yoshiaki-llm-servers.txt" (same folder, remove the
+# ".example" suffix) and edit it. That file is git-ignored.
+#
+# One server per line:  host:port name
+#   - everything before the first space is host:port
+#   - the rest of the line is the name shown in the "llama_server" combo
+#     (spaces inside the name are allowed)
+#   - lines starting with # and blank lines are ignored
+#
+# After editing, press "Refresh Models" on the node (or reload the browser)
+# to update the combo. At run time the node looks the name up again, so a
+# changed address takes effect without re-selecting the name.
+
+192.168.85.54:8080 8060S

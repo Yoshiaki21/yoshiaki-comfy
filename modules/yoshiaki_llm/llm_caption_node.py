@@ -9,9 +9,9 @@ import numpy as np
 from PIL import Image
 
 from .llm_common import (
-    CAPTION_OUTPUT_MODES, CLAMP_LOG_NOTE, DEFAULT_LEMONADE_HOST, DEFAULT_LEMONADE_PORT,
+    CAPTION_OUTPUT_MODES, CLAMP_LOG_NOTE, DEFAULT_LLAMA_HOST, DEFAULT_LLAMA_PORT,
     DEFAULT_MAX_RETRIES, ERROR_LOG_FILENAME, FALLBACK_SYSTEM_PROMPT_LABEL,
-    INVALID_PROMPT_FILE_REASON, MAX_MAX_RETRIES, MIN_MAX_RETRIES,
+    INVALID_PROMPT_FILE_REASON, MANUAL_SERVER_LABEL, MAX_MAX_RETRIES, MIN_MAX_RETRIES,
     MIN_VALID_RESPONSE_CHARS, REASON_INVALID_PROMPT_FILE, REASON_PARSE_FORMAT, REASON_TIMEOUT,
     RETRYABLE_EXCEPTIONS, SYSTEM_PROMPTS_DIR, CaptionParseError,
     build_chat_payload, cancel_request, classify_error, classify_parse_failure,
@@ -19,7 +19,8 @@ from .llm_common import (
     first_value, format_duration, format_response_for_log, format_response_timing,
     get_model_context_window, list_system_prompt_files, next_attempt_params,
     parse_system_prompt_file, request_chat_completion, resolve_max_retries, resolve_model_list,
-    resolve_startup_server, strip_thinking, write_log, write_prompt_log,
+    resolve_server, resolve_startup_server, server_choices, strip_thinking, write_log,
+    write_prompt_log,
 )
 
 # 5.1 画像前処理：長辺がこの値を超える場合のみリサイズする（以下ならそのまま送信）
@@ -367,6 +368,9 @@ class YoshiakiLLMCaptionGenerator:
         # （llama.cpp）は画像入力に対応したモデルだけをコンボに出す。Lemonade はその情報を
         # 返さないので従来どおり全件が出る（resolve_model_list / filter_vision_models 参照）。
         model_list, _ok = resolve_model_list(startup_host, startup_port, vision_only=True)
+        # 名前付きサーバー一覧（yoshiaki-llm-servers.txt）。名前を選ぶと JS が llama_host /
+        # llama_port にその値を入れ、実行時は resolve_server がファイルから引き直す。
+        server_list, default_server = server_choices(startup_host, startup_port)
 
         system_prompt_files = list_system_prompt_files(SYSTEM_PROMPTS_DIR)
         if not system_prompt_files:
@@ -386,9 +390,12 @@ class YoshiakiLLMCaptionGenerator:
                 # 4.1 output_mode ウィジェットは廃止。system_prompt_file 1行目の
                 # メタデータ行（<!-- output_mode: ... -->）から自動判定する
                 "system_prompt_file": (system_prompt_files,),
-                "lemonade_host": ("STRING", {"default": startup_host}),
-                "lemonade_port": ("INT", {"default": startup_port, "min": 1, "max": 65535}),
-                "lemonade_api_key": ("STRING", {"default": ""}),
+                "llama_server": (server_list, {"default": default_server,
+                    "tooltip": "yoshiaki-llm-servers.txt に書いた名前で接続先を選ぶ。"
+                               "(manual) のときは llama_host / llama_port を使う。"}),
+                "llama_host": ("STRING", {"default": startup_host}),
+                "llama_port": ("INT", {"default": startup_port, "min": 1, "max": 65535}),
+                "llama_api_key": ("STRING", {"default": ""}),
                 "model": (model_list,),
                 "enable_thinking": ("BOOLEAN", {"default": True}),
                 "temperature": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 2.0, "step": 0.05,
@@ -481,8 +488,11 @@ class YoshiakiLLMCaptionGenerator:
     # **`model` だけを宣言すること**。`**kwargs` を付けると全入力の検証が無効になり、
     # temperature の範囲チェックや system_prompt_file のコンボ検証まで効かなくなる。
     # INPUT_IS_LIST = True のため model はリストで届くが、常に True を返すので参照しない。
+    # llama_server も同じ理由で外す（2026-12-10）。名前を yoshiaki-llm-servers.txt から消すと
+    # 保存済みワークフローの値が一覧に無くなり、出力系統が黙って捨てられるため。
+    # 実行時は resolve_server が警告を出して llama_host / llama_port で続行する。
     @classmethod
-    def VALIDATE_INPUTS(cls, model):
+    def VALIDATE_INPUTS(cls, model, llama_server):
         return True
 
     # 5. 8章 キャッシュ制御。引数は INPUT_TYPES と同じ並び（optional の image_names のみ既定値あり）。
@@ -490,8 +500,8 @@ class YoshiakiLLMCaptionGenerator:
     #    IsChangedCache が generate() と同じ _async_map_node_over_list 経由で呼ぶため）。
     #    なお他ノードから接続された入力は IS_CHANGED 呼び出し時点では確定しておらず (None,) で届く。
     @classmethod
-    def IS_CHANGED(cls, image, tags, trigger_word, system_prompt_file, lemonade_host,
-                   lemonade_port, lemonade_api_key, model, enable_thinking, temperature, max_tokens,
+    def IS_CHANGED(cls, image, tags, trigger_word, system_prompt_file, llama_server, llama_host,
+                   llama_port, llama_api_key, model, enable_thinking, temperature, max_tokens,
                    timeout_sec, always_regenerate, log_prompt,
                    max_retries=DEFAULT_MAX_RETRIES, image_names="", reference_tags=""):
         if first_value(always_regenerate, False):
@@ -502,8 +512,8 @@ class YoshiakiLLMCaptionGenerator:
         # （comfy_execution/caching.py の get_immediate_node_signature）、入力が変われば再実行される。
         return False
 
-    def generate(self, image, tags, trigger_word, system_prompt_file, lemonade_host,
-                 lemonade_port, lemonade_api_key, model, enable_thinking, temperature, max_tokens,
+    def generate(self, image, tags, trigger_word, system_prompt_file, llama_server, llama_host,
+                 llama_port, llama_api_key, model, enable_thinking, temperature, max_tokens,
                  timeout_sec, always_regenerate=False, log_prompt=False,
                  max_retries=DEFAULT_MAX_RETRIES, image_names="", reference_tags=""):
         # always_regenerate はキャッシュ制御（IS_CHANGED）専用のため、生成処理では使用しない
@@ -511,9 +521,12 @@ class YoshiakiLLMCaptionGenerator:
         # INPUT_IS_LIST = True のため全入力がリストで届く。tags 以外は単一値として取り出す。
         trigger_word = first_value(trigger_word, "")
         system_prompt_file = first_value(system_prompt_file)
-        lemonade_host = first_value(lemonade_host, DEFAULT_LEMONADE_HOST)
-        lemonade_port = first_value(lemonade_port, DEFAULT_LEMONADE_PORT)
-        lemonade_api_key = first_value(lemonade_api_key, "")
+        llama_host = first_value(llama_host, DEFAULT_LLAMA_HOST)
+        llama_port = first_value(llama_port, DEFAULT_LLAMA_PORT)
+        llama_api_key = first_value(llama_api_key, "")
+        llama_server = first_value(llama_server, MANUAL_SERVER_LABEL)
+        llama_host, llama_port = resolve_server(
+            llama_server, llama_host, llama_port, "[YoshiakiLLMCaptionGenerator]")
         model = first_value(model)
         enable_thinking = first_value(enable_thinking, True)
         temperature = first_value(temperature)
@@ -580,7 +593,7 @@ class YoshiakiLLMCaptionGenerator:
 
         # 13.6.1 上限クランプ用のコンテキスト長。バッチ内で不変なのでここで1回だけ解決する
         max_context_window = get_model_context_window(
-            lemonade_host, lemonade_port, lemonade_api_key, model
+            llama_host, llama_port, llama_api_key, model
         )
 
         results = []
@@ -656,7 +669,7 @@ class YoshiakiLLMCaptionGenerator:
                 try:
                     request_started = time.monotonic()
                     response_payload = request_chat_completion(
-                        lemonade_host, lemonade_port, lemonade_api_key, payload, timeout_sec,
+                        llama_host, llama_port, llama_api_key, payload, timeout_sec,
                         request_id=request_id
                     )
                     elapsed = time.monotonic() - request_started
@@ -696,8 +709,8 @@ class YoshiakiLLMCaptionGenerator:
                                   f"CONNECTION_ABORTED: {label} reason=timeout "
                                   f"note=prefill_cancel_supported_v11.7+")
                         # 13.5.1 その上で、正式なキャンセルAPIが設定されていれば保険として呼ぶ
-                        cancel_request(log_dir, lemonade_host, lemonade_port,
-                                       lemonade_api_key, request_id)
+                        cancel_request(log_dir, llama_host, llama_port,
+                                       llama_api_key, request_id)
                     # 13.3 / 13.6.2 各試行で実際に使用したパラメータと分類を記録する。
                     # クランプ・訂正指示の追加が発生した試行には note= を付記する。
                     notes = []

@@ -3,8 +3,8 @@
 `INPUT_TYPES` (see llm_caption_node.py / llm_prompt_translator_node.py) is a
 classmethod: ComfyUI evaluates it once per server start / browser reload
 (`/object_info`), with no access to any particular node instance's current
-widget values. It also only ever queries DEFAULT_LEMONADE_HOST /
-DEFAULT_LEMONADE_PORT, never the node's own lemonade_host/lemonade_port
+widget values. It also only ever queries DEFAULT_LLAMA_HOST /
+DEFAULT_LLAMA_PORT, never the node's own llama_host/llama_port
 widgets. So changing those widgets on a node can never update its `model`
 combo on its own -- the frontend (js/yoshiaki-llm.js) has to explicitly ask
 this route to re-fetch against whatever host/port/api_key the user actually
@@ -13,6 +13,10 @@ typed in.
 `vision_only` is sent by the caption node only (it requires an image input).
 It is honoured per request rather than per route because both node classes
 share this one endpoint.
+
+`/yoshiaki/llm/servers` returns the named servers from yoshiaki-llm-servers.txt
+so the frontend can fill llama_host / llama_port when a name is picked in the
+`llama_server` combo, and refresh that combo's choices without a browser reload.
 """
 
 from aiohttp import web
@@ -28,11 +32,11 @@ async def yoshiaki_llm_models(request):
     except Exception:
         payload = {}
 
-    host = (payload.get("host") or llm_common.DEFAULT_LEMONADE_HOST).strip()
+    host = (payload.get("host") or llm_common.DEFAULT_LLAMA_HOST).strip()
     try:
-        port = int(payload.get("port") or llm_common.DEFAULT_LEMONADE_PORT)
+        port = int(payload.get("port") or llm_common.DEFAULT_LLAMA_PORT)
     except (TypeError, ValueError):
-        port = llm_common.DEFAULT_LEMONADE_PORT
+        port = llm_common.DEFAULT_LLAMA_PORT
     api_key = payload.get("api_key") or ""
     vision_only = bool(payload.get("vision_only"))
 
@@ -54,3 +58,13 @@ async def yoshiaki_llm_models(request):
         print(f"[yoshiaki-comfy LLM] モデル一覧を更新できませんでした "
               f"(http://{host}:{port}, {scope}): {models[0]}")
     return web.json_response({"ok": ok, "models": models})
+
+
+@PromptServer.instance.routes.get("/yoshiaki/llm/servers")
+async def yoshiaki_llm_servers(request):
+    servers = llm_common.read_named_servers()
+    return web.json_response({
+        "manual_label": llm_common.MANUAL_SERVER_LABEL,
+        "servers": [{"name": name, "host": host, "port": port}
+                    for name, (host, port) in servers.items()],
+    })

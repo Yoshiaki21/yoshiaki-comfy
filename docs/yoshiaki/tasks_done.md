@@ -24,6 +24,28 @@
 
 ---
 
+## タスク: LLMノードの接続先を`llama_*`に改名し、名前付きサーバー一覧から選べるようにする
+
+- **完了日**: 2026-12-10
+- **動作確認**: ✅済み（2026-12-10 ユーザーが実機確認）
+- **新規ファイル**:
+  - `yoshiaki-llm-servers.txt.example` : 名前付きサーバー一覧の雛形（`host:port 名前`の書式説明）
+- **修正ファイル**:
+  - `modules/yoshiaki_llm/llm_common.py` : 改名、`parse_named_servers`/`read_named_servers`/`server_choices`/`resolve_server`を追加
+  - `modules/yoshiaki_llm/llm_caption_node.py` / `llm_prompt_translator_node.py` : 改名、`llama_server`コンボ追加、`VALIDATE_INPUTS`に`llama_server`追加、実行時の名前解決
+  - `modules/yoshiaki_llm/server.py` : 改名、`GET /yoshiaki/llm/servers`ルート追加
+  - `js/yoshiaki-llm.js` : 改名、`llama_server`選択時にhost/portを埋めてグレーアウト、「Refresh Models」でサーバー一覧も再読込
+  - `.gitignore` : `/yoshiaki-llm-servers.txt`を追加
+  - `CLAUDE.md` / `README.md` : 両ノードの説明を更新
+- **変更内容**:
+  - `lemonade_host`/`lemonade_port`/`lemonade_api_key` → `llama_host`/`llama_port`/`llama_api_key`。`DEFAULT_LEMONADE_*`→`DEFAULT_LLAMA_*`、`build_lemonade_base_url`→`build_base_url`、取得失敗時の表示を`(llama-server unavailable - check host/port)`に。Lemonade の自動判別コードは残した
+  - `yoshiaki-llm-servers.txt`に`192.168.85.54:8080 8060S`のように書くと、`llama_server`コンボに名前が出る。`(manual)`なら従来どおり手入力の値を使う
+  - 実行時はファイルを読み直して名前から接続先を引く。名前が無ければ警告して`llama_host`/`llama_port`の値で続行
+- **備考**:
+  - ウィジェットが1つ増え、名前も変わるため、保存済みワークフローは開き直して接続先を確認・保存し直すこと。API形式のワークフローは入力名の書き換えが必要
+
+---
+
 ## タスク: YoshiakiWildcardEncode / Processor で、他ノードから接続した wildcard_text も展開する
 
 - **完了日**: 2026-11-30
