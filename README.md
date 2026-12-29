@@ -195,6 +195,8 @@ custom_wildcards = D:\GitHub_data\ComfyUI-Impact-Pack\wildcards
 | `tags`（ノード上の表示は`文字列`） | STRING | WD14 Tagger等から受け取るタグ文字列（このノード自体はタグ生成ノードに依存しない。単なるテキスト入力）。接続専用ソケット（`forceInput`）で、表示名はWD14 Taggerの出力ラベルに合わせている |
 | `image_names`（ノード上の表示は`Name list`、任意） | STRING | ログに出す画像ファイル名一覧。`Yoshiaki LoRA Caption Load`の`Name list`を繋ぐ。接続専用ソケット |
 | `reference_tags`（任意） | STRING | 衣装LoRA用。`caption_training_costume.txt`を使うときに、可変にしたい要素の生成時に使ったプロンプトを入力する（空欄時はテキストエリア内に「system pronptのcaption_training_costumeを使用する際に使用し、可変したい要素の生成時に使ったプロントを入力」と薄く表示される）。`caption_training_both_2char_v2.txt`使用時は、2人目キャラクターの識別情報欄として転用する（詳細は下記「2人キャラクターのキャプション生成」参照）。`caption_training_both_1char_set_v2.txt`使用時は、衣装タグと除外するタグの欄として使う（詳細は下記「キャラ＋固定衣装のキャプション生成」参照） |
+| `prefix_tags` / `suffix_tags`（任意） | STRING | タグ列の前／最後に付ける固定タグ（下記「固定文言の追加」参照） |
+| `prefix_text` / `suffix_text`（任意） | STRING | 自然文の前／後ろに付ける固定文（下記「固定文言の追加」参照） |
 | `trigger_word` | STRING | 学習用データセットのトリガーワード（任意。指定するとタグ列の先頭に必ず挿入される） |
 | `system_prompt_file` | COMBO | [`system_prompts/`](modules/yoshiaki_llm/system_prompts) フォルダ内の `.txt` から選択 |
 | `llama_server` | COMBO | 接続先を名前で選ぶ（[名前付きサーバー一覧](#名前付きサーバー一覧yoshiaki-llm-serverstxt)）。`(manual)`のときは下の`llama_host`/`llama_port`を使う。名前を選ぶと`llama_host`/`llama_port`に値が入りグレーアウトする |
@@ -210,6 +212,28 @@ custom_wildcards = D:\GitHub_data\ComfyUI-Impact-Pack\wildcards
 - `system_prompt_file` で選んだ `.txt` の1行目（`<!-- output_mode: tags_only|caption_only|both -->`）から出力モードを自動判定します。ウィジェットではなくファイル側の指定です
 - 接続失敗・タイムアウト・応答フォーマット不正などを分類し、パラメータを調整しながら`max_retries`回まで自動リトライします
 - 実行結果は `modules/yoshiaki_llm/logs/`（`.gitignore`対象）にログとして残ります。`log_prompt`をONにすると送信内容と生応答も記録されます
+
+### 固定文言の追加
+
+低画質の画像を学習させるときなどに、`low quality, lowres, 3d, screencap`のような決まった文言を全画像のキャプションへ付けられます。LLMには送らず、応答を整形した後にノードがつなぐため、必ず書いたとおりに入ります。空欄なら何も付きません。
+
+`both`で4つとも使った場合の出力:
+
+```
+trigger, low quality, lowres, 1girl, solo, standing, 3d, screencap. This is a low-quality 3D screencap. She is standing in a classroom. The image is blurry.
+```
+
+| output_mode | `prefix_tags` / `suffix_tags` | `prefix_text` / `suffix_text` |
+|---|---|---|
+| `both` | 使う（`prefix_tags`はトリガーワードの直後） | 使う |
+| `tags_only` | 使う | 無視（ログに1行出る） |
+| `caption_only` | 無視（ログに1行出る） | 使う |
+
+- LLMが固定タグと同じタグを出した場合は、LLM側のタグを消します（大文字小文字、`_`とスペースの違いは無視）。自然文の重複は消しません
+- 固定文の文末に`.`・`!`・`?`が無ければ`.`を補います。欄の中の改行はスペースになります（タグ欄では区切り扱い）
+- 生成に失敗した画像は空文字のままで、固定文言だけのキャプションにはなりません
+- 固定文言を変えると、ComfyUIがノードを再実行するため全画像をLLMで生成し直します
+- 全画像に同じ内容が付くので、低画質の画像だけを別フォルダに分けて実行してください
 
 ### temperature / top_p の扱い
 

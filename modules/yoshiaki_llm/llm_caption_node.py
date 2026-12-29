@@ -33,6 +33,8 @@ PART_SEPARATOR_PATTERN = re.compile(r"^[ \t]*-{3,}[ \t]*$", re.MULTILINE)
 # 6.1 結合フォーマットの区切り文字
 TAG_DELIMITER = ", "
 TAGS_CAPTION_DELIMITER = ". "
+# 文末の記号（後ろに閉じ引用符・閉じ括弧が続く場合も文末とみなす）
+SENTENCE_END_PATTERN = re.compile(r"[.!?。！？][\"'”’)\]]*$")
 
 # 自然文に literal な "@" + trigger_word が混入したときに取り除くための保険。
 # システムプロンプトの例示（旧: "@charactername stands in..."）を字義通りに解釈した
@@ -240,37 +242,99 @@ def strip_literal_at_trigger_word(text, trigger_word):
     return replaced, count > 0
 
 
-def combine_both_output(tags_part, caption_part, trigger_word):
+class FixedParts:
+    """ウィジェットで指定した固定文言（2026-12-29 追加）。LLM には送らず、応答の整形後につなぐ。
+
+    prefix_tags / suffix_tags はタグ列、prefix_text / suffix_text は自然文の前後に付く。
+    すべて空なら apply_* は渡された値をそのまま返す（従来と同じ出力）。
+    """
+
+    def __init__(self, prefix_tags="", suffix_tags="", prefix_text="", suffix_text=""):
+        self.prefix_tags = self._split_tags(prefix_tags, set())
+        # 前後の両方に同じタグがある場合は前側だけを残す
+        self.suffix_tags = self._split_tags(suffix_tags, {self._key(t) for t in self.prefix_tags})
+        self.prefix_text = self._sentence(prefix_text)
+        self.suffix_text = self._sentence(suffix_text)
+
+    @staticmethod
+    def _key(tag):
+        # 重複判定用。大文字小文字と "_" / スペースの違いは同じタグとみなす
+        return " ".join(tag.replace("_", " ").lower().split())
+
+    @classmethod
+    def _split_tags(cls, value, seen):
+        tags = []
+        for tag in normalize_tag_list(re.sub(r"[\r\n]+", ",", value or ""), ""):
+            key = cls._key(tag)
+            if key not in seen:
+                seen.add(key)
+                tags.append(tag)
+        return tags
+
+    @staticmethod
+    def _sentence(value):
+        # 改行・連続空白をスペース1つにまとめ、文末の記号が無ければ "." を補う
+        text = " ".join((value or "").split())
+        if text and not SENTENCE_END_PATTERN.search(text):
+            text += "."
+        return text
+
+    def apply_tags(self, tags, trigger_word=""):
+        """タグのリストを固定タグで挟む。LLM側の重複タグと、固定タグ側の trigger_word は除く。"""
+        trigger_key = self._key(trigger_word or "")
+        prefix = [t for t in self.prefix_tags if self._key(t) != trigger_key]
+        suffix = [t for t in self.suffix_tags if self._key(t) != trigger_key]
+        fixed_keys = {self._key(t) for t in prefix + suffix}
+        return prefix + [t for t in tags if self._key(t) not in fixed_keys] + suffix
+
+    def apply_text(self, text):
+        if self.suffix_text and not SENTENCE_END_PATTERN.search(text.rstrip()):
+            text = text.rstrip() + "."
+        return " ".join(part for part in (self.prefix_text, text, self.suffix_text) if part)
+
+    def ignored_names(self, output_mode):
+        """output_mode では使われないのに値が入っているウィジェット名。"""
+        unused = {"tags_only": ("prefix_text", "suffix_text"),
+                  "caption_only": ("prefix_tags", "suffix_tags")}.get(output_mode, ())
+        return [name for name in unused if getattr(self, name)]
+
+
+def combine_both_output(tags_part, caption_part, trigger_word, fixed):
     # 6.1 学習用結合フォーマット: {trigger_word}, {corrected_tags}. {natural_language_caption}
+    # 固定文言ありの場合:
+    #   {trigger_word}, {prefix_tags}, {corrected_tags}, {suffix_tags}. {prefix_text} {caption} {suffix_text}
     # 戻り値は (結合結果, "@"付きtrigger_wordを除去したか)
     # 自然文を最終文字列へ組み込む「直前」に後処理する（タグ列側には影響させない）
     caption_part, stripped = strip_literal_at_trigger_word(caption_part, trigger_word)
     tags = normalize_tag_list(tags_part, trigger_word)
 
     trigger_word = (trigger_word or "").strip()
+    # 固定タグを足す前に判定する（固定タグだけのキャプションを成功扱いにしないため）
+    if not tags and not trigger_word:
+        raise CaptionParseError("PART1 から有効なタグを抽出できませんでした")
+    tags = fixed.apply_tags(tags, trigger_word)
     if trigger_word:
         # トリガーワードは常にタグ列の先頭へ確実に挿入（LLM出力に依存しない）
         tags.insert(0, trigger_word)
 
     tag_line = TAG_DELIMITER.join(tags)
-    if not tag_line:
-        raise CaptionParseError("PART1 から有効なタグを抽出できませんでした")
-    return f"{tag_line}{TAGS_CAPTION_DELIMITER}{caption_part}", stripped
+    return f"{tag_line}{TAGS_CAPTION_DELIMITER}{fixed.apply_text(caption_part)}", stripped
 
 
-def parse_response(raw_response, output_mode, trigger_word, failure_category=REASON_PARSE_FORMAT):
+def parse_response(raw_response, output_mode, trigger_word, failure_category=REASON_PARSE_FORMAT,
+                   fixed=None):
     # 6章 パース本体。失敗時は CaptionParseError を送出する（7.1 のリトライ対象）。
     # failure_category には 6.3 の分類を渡し、送出する例外に付与する。
     # 戻り値は (caption_text, notes)。notes は log.log に NOTE 行として残す注記のリスト
     # （6.1.1 の stripped_literal_at_trigger_word / 6.1.2 の stripped_part_header）。
     try:
-        return _parse_response_body(raw_response, output_mode, trigger_word)
+        return _parse_response_body(raw_response, output_mode, trigger_word, fixed or FixedParts())
     except CaptionParseError as e:
         e.category = failure_category
         raise
 
 
-def _parse_response_body(raw_response, output_mode, trigger_word):
+def _parse_response_body(raw_response, output_mode, trigger_word, fixed):
     body = strip_thinking(raw_response).strip()
     if len(body) < MIN_VALID_RESPONSE_CHARS:
         raise CaptionParseError(f"応答が短すぎます ({len(body)}文字): {body!r}")
@@ -280,7 +344,7 @@ def _parse_response_body(raw_response, output_mode, trigger_word):
         tags_part, caption_part, header_stripped = split_both_parts(body)
         if header_stripped:
             notes.append(PART_HEADER_NOTE)
-        caption, at_stripped = combine_both_output(tags_part, caption_part, trigger_word)
+        caption, at_stripped = combine_both_output(tags_part, caption_part, trigger_word, fixed)
         if at_stripped:
             notes.append(LITERAL_AT_TRIGGER_NOTE)
         return caption, notes
@@ -298,8 +362,15 @@ def _parse_response_body(raw_response, output_mode, trigger_word):
         body, at_stripped = strip_literal_at_trigger_word(body, trigger_word)
         if at_stripped:
             notes.append(LITERAL_AT_TRIGGER_NOTE)
+        return fixed.apply_text(body), notes
 
-    # tags_only は </think> と見出し行を除いた応答全体をそのまま使う
+    if fixed.prefix_tags or fixed.suffix_tags:
+        tags = normalize_tag_list(body, "")
+        if not tags:
+            raise CaptionParseError("応答から有効なタグを抽出できませんでした")
+        return TAG_DELIMITER.join(fixed.apply_tags(tags)), notes
+
+    # 固定タグが無い tags_only は </think> と見出し行を除いた応答全体をそのまま使う
     # （プロンプト側で "---" 区切りなしの単純テキストを返すよう指示している）
     return body, notes
 
@@ -448,6 +519,23 @@ class YoshiakiLLMCaptionGenerator:
                                    "可変したい要素の生成時に使ったプロントを入力",
                     "tooltip": "衣装タグ等、トリガーワードが表す固定要素の基準タグ一覧（除外判断の参考情報）。"
                                "空欄なら従来通り送信しません。"}),
+                # 固定文言（2026-12-29 追加）。低画質画像の学習用に "low quality" 等を全画像へ
+                # 確実に付けるためのもの。LLM には送らず応答の整形後につなぐ（FixedParts）。
+                # 保存済みワークフローの値がずれないよう、必ず末尾に追加すること。
+                "prefix_tags": ("STRING", {"default": "", "multiline": True,
+                    "placeholder": "prefix_tags: タグ列の前に付ける固定タグ（例: low quality, lowres）",
+                    "tooltip": "タグ列の前（bothではトリガーワードの直後）に付ける固定タグ。"
+                               "LLMには送りません。caption_onlyでは無視します。"}),
+                "suffix_tags": ("STRING", {"default": "", "multiline": True,
+                    "placeholder": "suffix_tags: タグ列の最後に付ける固定タグ（例: 3d, screencap）",
+                    "tooltip": "タグ列の最後（bothでは自然文の手前）に付ける固定タグ。"
+                               "LLMには送りません。caption_onlyでは無視します。"}),
+                "prefix_text": ("STRING", {"default": "", "multiline": True,
+                    "placeholder": "prefix_text: 自然文の前に付ける固定文（英文）",
+                    "tooltip": "自然文の前に付ける固定文。LLMには送りません。tags_onlyでは無視します。"}),
+                "suffix_text": ("STRING", {"default": "", "multiline": True,
+                    "placeholder": "suffix_text: 自然文の後ろに付ける固定文（英文）",
+                    "tooltip": "自然文の後ろに付ける固定文。LLMには送りません。tags_onlyでは無視します。"}),
             },
         }
 
@@ -503,7 +591,8 @@ class YoshiakiLLMCaptionGenerator:
     def IS_CHANGED(cls, image, tags, trigger_word, system_prompt_file, llama_server, llama_host,
                    llama_port, llama_api_key, model, enable_thinking, temperature, max_tokens,
                    timeout_sec, always_regenerate, log_prompt,
-                   max_retries=DEFAULT_MAX_RETRIES, image_names="", reference_tags=""):
+                   max_retries=DEFAULT_MAX_RETRIES, image_names="", reference_tags="",
+                   prefix_tags="", suffix_tags="", prefix_text="", suffix_text=""):
         if first_value(always_regenerate, False):
             # ON: NaN は自身との等値比較が成立しないため、ComfyUI は常に「変化あり」と判断する
             return float("nan")
@@ -515,7 +604,8 @@ class YoshiakiLLMCaptionGenerator:
     def generate(self, image, tags, trigger_word, system_prompt_file, llama_server, llama_host,
                  llama_port, llama_api_key, model, enable_thinking, temperature, max_tokens,
                  timeout_sec, always_regenerate=False, log_prompt=False,
-                 max_retries=DEFAULT_MAX_RETRIES, image_names="", reference_tags=""):
+                 max_retries=DEFAULT_MAX_RETRIES, image_names="", reference_tags="",
+                 prefix_tags="", suffix_tags="", prefix_text="", suffix_text=""):
         # always_regenerate はキャッシュ制御（IS_CHANGED）専用のため、生成処理では使用しない
         run_started = time.monotonic()
         # INPUT_IS_LIST = True のため全入力がリストで届く。tags 以外は単一値として取り出す。
@@ -537,6 +627,8 @@ class YoshiakiLLMCaptionGenerator:
         max_retries = resolve_max_retries(first_value(max_retries, DEFAULT_MAX_RETRIES))
         image_names = first_value(image_names, "")
         reference_tags = first_value(reference_tags, "")
+        fixed = FixedParts(first_value(prefix_tags, ""), first_value(suffix_tags, ""),
+                           first_value(prefix_text, ""), first_value(suffix_text, ""))
 
         # 4.1 メタデータ行から output_mode を判定し、その行を除いた本文を system message にする
         if system_prompt_file == FALLBACK_SYSTEM_PROMPT_LABEL:
@@ -565,6 +657,11 @@ class YoshiakiLLMCaptionGenerator:
         print(f"[YoshiakiLLMCaptionGenerator] {summary}")
         print(f"[YoshiakiLLMCaptionGenerator] ログ出力先: {log_dir}")
         write_log(log_dir, f"RUN {summary}")
+        ignored = fixed.ignored_names(output_mode)
+        if ignored:
+            ignored_note = f"NOTE: mode={output_mode} では {', '.join(ignored)} を使いません（無視します）"
+            print(f"[YoshiakiLLMCaptionGenerator] {ignored_note}")
+            write_log(log_dir, ignored_note)
 
         # system message はバッチ内で不変のため実行開始時に1回だけ記録する
         if log_prompt:
@@ -689,7 +786,7 @@ class YoshiakiLLMCaptionGenerator:
                     # 6.3 パース失敗時にどちらの分類として扱うかを finish_reason から決めておく
                     failure_category = classify_parse_failure(response_payload, attempt_max_tokens)
                     caption, parse_notes = parse_response(
-                        raw_response, output_mode, trigger_word, failure_category
+                        raw_response, output_mode, trigger_word, failure_category, fixed
                     )
                     # 6.1.1 / 6.1.2 後処理で応答に手を入れた場合は内容を NOTE として残す
                     for note in parse_notes:
