@@ -16,6 +16,7 @@
 | **Yoshiaki Save Image JXL** (`YoshiakiSaveImageJXL`) | save-image-extended と同じ方式でファイル名・フォルダを決めて JPEG XL（.jxl）で保存し、再生成に必要なパラメータ（seed・プロンプト・サンプラー・モデル・全ノードの値）をXMPに書き込む |
 | **Yoshiaki Load Image JXL** (`YoshiakiLoadImageJXL`) | inputフォルダの JPEG XL（.jxl）・PNG・JPG を読み込む。JXLは `Yoshiaki Save Image JXL` がXMPに書いたプロンプト・seed・サンプラー設定をノード上に表示し、出力ソケットからも取り出せる（PNG/JPGは画像のみ） |
 | **Yoshiaki-ResolutionLatent** (`YoshiakiResolutionLatent`) | 標準の Resolution Selector と Empty Latent Image を1つにまとめたノード。モデル別プリセット（Anima / Krea2 / MOSS-Image など）のアスペクト比・メガピクセルから幅・高さを計算し、全ゼロの潜在画像を出力する |
+| **Yoshiaki Inspyrenet Rembg** (`YoshiakiInspyrenetRembg`) | InSPyReNet で画像の背景を除去し、透過画像（RGBA）とマスクを出力する |
 
 `YoshiakiWildcardProcessor` / `YoshiakiWildcardEncode` は [ComfyUI-Impact-Pack](https://github.com/ltdrdata/ComfyUI-Impact-Pack) の `ImpactWildcardProcessor` / `ImpactWildcardEncode` を、この2ノードだけ使う用途に切り出して単独パック化したものです。`YoshiakiLLMCaptionGenerator` はもともと別リポジトリ [ComfyUI-LLM-Tagger](https://github.com/Yoshiaki21/ComfyUI-LLM-Tagger) として作っていたノードをこちらに統合したものです（当時の開発履歴は [docs/yoshiaki/tasks_done.LLM.md](docs/yoshiaki/tasks_done.LLM.md)、詳細仕様は [docs/yoshiaki/LLM_Caption_Node_指示書.md](docs/yoshiaki/LLM_Caption_Node_指示書.md) 参照）。`YoshiakiLoRACaptionLoad` / `YoshiakiLoRACaptionSave` は自分のフォーク [Image-Captioning-in-ComfyUI](https://github.com/Yoshiaki21/Image-Captioning-in-ComfyUI)（本家: [LarryJane491/Image-Captioning-in-ComfyUI](https://github.com/LarryJane491/Image-Captioning-in-ComfyUI)）から統合したものです。いずれもノード名・Pythonパッケージ名を独自のものに変更しているため、元のリポジトリと同一環境に共存インストールしても衝突しません。
 
@@ -750,6 +751,40 @@ aspect_ratios = ["1:1 Square", "4:3", "16:9 Widescreen", "1152x896"]
 
 ---
 
+## Yoshiaki Inspyrenet Rembg
+
+InSPyReNet で背景を除去するノード。ComfyUI-Inspyrenet-Rembg の通常版とAdvancedを1つにまとめ、依存パッケージを `pymatting` だけに減らしたものです。詳細仕様は [docs/yoshiaki/InspyrenetRembg_Node_指示書.md](docs/yoshiaki/InspyrenetRembg_Node_指示書.md)。
+
+| 入力 | 型 | 内容 |
+|---|---|---|
+| `image` | IMAGE | 対象の画像（バッチ可。RGBAのアルファは無視する） |
+| `use_threshold` | BOOLEAN | 既定OFF。OFF＝なめらかな縁＋前景色の補正（元の通常版）、ON＝しきい値で白黒はっきり分ける（元のAdvanced） |
+| `threshold` | FLOAT | 既定`0.5`。`use_threshold` がONのときだけ使う |
+
+| 出力 | 内容 |
+|---|---|
+| IMAGE | RGBA（4チャンネル）の透過画像。`Yoshiaki Save Image JXL` 等につなぐ |
+| MASK | アルファと同じ値（被写体が1） |
+
+### 重みの置き場所
+
+`ckpt_base.pth`（約367MB）を次の順に探します。どこにも無ければ、初回実行時に1の先頭のフォルダへ自動でダウンロードします。
+
+1. `extra_model_paths.yaml` で `inspyrenet` に指定したフォルダ、次に `ComfyUI/models/inspyrenet/`
+2. 元ノードが保存した `~/.transparent-background/`
+
+コンテナで使う場合、作り直しても重みが残るように、`extra_model_paths.yaml` の `/models` を指している項目に次の1行を足してください（編集後はComfyUIの再起動が必要）。
+
+```yaml
+    inspyrenet: inspyrenet
+```
+
+**注意点**:
+- 元ノードとは名前が違うため、既存ワークフローの `InspyrenetRembg` / `InspyrenetRembgAdvanced` は手で差し替える
+- 元ノードの `torchscript_jit` は無い
+
+---
+
 ## インストール
 
 このリポジトリをComfyUIの `custom_nodes` フォルダ内にクローン（またはシンボリックリンク）し、以下を実行してください。
@@ -758,10 +793,10 @@ aspect_ratios = ["1:1 Square", "4:3", "16:9 Widescreen", "1152x896"]
 pip install -r requirements.txt
 ```
 
-依存パッケージは `pyyaml`, `numpy`, `Pillow`, `onnxruntime`, `tqdm`, `pillow-jxl-plugin` です。`pillow-jxl-plugin`（`Yoshiaki Save Image JXL` / `Yoshiaki Load Image JXL`が使用）はComfyUI本体には含まれないため、通常は追加インストールが必要です（Windows / Linux ともにビルド済みwheelあり）。`pyyaml`/`numpy`/`Pillow`はComfyUI本体が通常インストール済みですが、`onnxruntime`（`Yoshiaki WD14 Tagger`が使用）と`tqdm`（モデルダウンロードの進捗表示用）は追加インストールが必要な場合があります。`YoshiakiLLMCaptionGenerator` はLLMサーバー（Lemonade Server / llama-server）との通信に標準ライブラリの`urllib`/`http.client`のみを使っており、追加のSDK等は不要です。
+依存パッケージは `pyyaml`, `numpy`, `Pillow`, `onnxruntime`, `tqdm`, `pillow-jxl-plugin`, `pymatting` です。`pillow-jxl-plugin`（`Yoshiaki Save Image JXL` / `Yoshiaki Load Image JXL`が使用）はComfyUI本体には含まれないため、通常は追加インストールが必要です（Windows / Linux ともにビルド済みwheelあり）。`pyyaml`/`numpy`/`Pillow`はComfyUI本体が通常インストール済みですが、`onnxruntime`（`Yoshiaki WD14 Tagger`が使用）と`tqdm`（モデルダウンロードの進捗表示用）は追加インストールが必要な場合があります。`pymatting` は `Yoshiaki Inspyrenet Rembg` が使用します（無い場合はこのノードだけ登録されません）。`YoshiakiLLMCaptionGenerator` はLLMサーバー（Lemonade Server / llama-server）との通信に標準ライブラリの`urllib`/`http.client`のみを使っており、追加のSDK等は不要です。
 
 ---
 
 ## ライセンス
 
-`YoshiakiWildcardProcessor` / `YoshiakiWildcardEncode` は [ComfyUI-Impact-Pack](https://github.com/ltdrdata/ComfyUI-Impact-Pack)（GPLv3）からのコードを含みます。`YoshiakiLLMCaptionGenerator` は自作の [ComfyUI-LLM-Tagger](https://github.com/Yoshiaki21/ComfyUI-LLM-Tagger) からの移植です。`YoshiakiLoRACaptionLoad` / `YoshiakiLoRACaptionSave` は [LarryJane491/Image-Captioning-in-ComfyUI](https://github.com/LarryJane491/Image-Captioning-in-ComfyUI) を自分がフォークしたものからの移植です（本家・フォークともにOSSライセンスの明記なし）。`YoshiakiWD14Tagger` は [pythongosssss/ComfyUI-WD14-Tagger](https://github.com/pythongosssss/ComfyUI-WD14-Tagger)（MITライセンス）を自分がフォークしたものからの移植です。`YoshiakiSaveImageJXL` のファイル名・フォルダ処理は [audioscavenger/save-image-extended-comfyui](https://github.com/audioscavenger/save-image-extended-comfyui)（GPL-3.0）からの移植です。個人利用のみで配布予定はありません。
+`YoshiakiWildcardProcessor` / `YoshiakiWildcardEncode` は [ComfyUI-Impact-Pack](https://github.com/ltdrdata/ComfyUI-Impact-Pack)（GPLv3）からのコードを含みます。`YoshiakiLLMCaptionGenerator` は自作の [ComfyUI-LLM-Tagger](https://github.com/Yoshiaki21/ComfyUI-LLM-Tagger) からの移植です。`YoshiakiLoRACaptionLoad` / `YoshiakiLoRACaptionSave` は [LarryJane491/Image-Captioning-in-ComfyUI](https://github.com/LarryJane491/Image-Captioning-in-ComfyUI) を自分がフォークしたものからの移植です（本家・フォークともにOSSライセンスの明記なし）。`YoshiakiInspyrenetRembg` は [plemeri/transparent-background](https://github.com/plemeri/transparent-background) と [john-mnz/ComfyUI-Inspyrenet-Rembg](https://github.com/john-mnz/ComfyUI-Inspyrenet-Rembg)（どちらもMITライセンス、`modules/yoshiaki_inspyrenet/` にLICENSEを同梱）からのコードを含みます。`YoshiakiWD14Tagger` は [pythongosssss/ComfyUI-WD14-Tagger](https://github.com/pythongosssss/ComfyUI-WD14-Tagger)（MITライセンス）を自分がフォークしたものからの移植です。`YoshiakiSaveImageJXL` のファイル名・フォルダ処理は [audioscavenger/save-image-extended-comfyui](https://github.com/audioscavenger/save-image-extended-comfyui)（GPL-3.0）からの移植です。個人利用のみで配布予定はありません。

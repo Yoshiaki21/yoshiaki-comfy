@@ -83,6 +83,16 @@ except Exception as e:
     logging.exception(f"[yoshiaki-comfy] YoshiakiResolutionLatent disabled: {e}")
     _RESLATENT_NODE_CLASS_MAPPINGS, _RESLATENT_NODE_DISPLAY_NAME_MAPPINGS = {}, {}
 
+# YoshiakiInspyrenetRembg: a failure here must not stop the rest of the pack.
+try:
+    from yoshiaki_inspyrenet.nodes import (  # noqa: E402
+        NODE_CLASS_MAPPINGS as _INSPYRENET_NODE_CLASS_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as _INSPYRENET_NODE_DISPLAY_NAME_MAPPINGS,
+    )
+except Exception as e:
+    logging.exception(f"[yoshiaki-comfy] YoshiakiInspyrenetRembg disabled: {e} (pip install pymatting)")
+    _INSPYRENET_NODE_CLASS_MAPPINGS, _INSPYRENET_NODE_DISPLAY_NAME_MAPPINGS = {}, {}
+
 NODE_CLASS_MAPPINGS = {
     **_WILDCARD_NODE_CLASS_MAPPINGS,
     **_LLM_NODE_CLASS_MAPPINGS,
@@ -92,6 +102,7 @@ NODE_CLASS_MAPPINGS = {
     **_SAVE_JXL_NODE_CLASS_MAPPINGS,
     **_LOAD_JXL_NODE_CLASS_MAPPINGS,
     **_RESLATENT_NODE_CLASS_MAPPINGS,
+    **_INSPYRENET_NODE_CLASS_MAPPINGS,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     **_WILDCARD_NODE_DISPLAY_NAME_MAPPINGS,
@@ -102,6 +113,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     **_SAVE_JXL_NODE_DISPLAY_NAME_MAPPINGS,
     **_LOAD_JXL_NODE_DISPLAY_NAME_MAPPINGS,
     **_RESLATENT_NODE_DISPLAY_NAME_MAPPINGS,
+    **_INSPYRENET_NODE_DISPLAY_NAME_MAPPINGS,
 }
 
 nodes.EXTENSION_WEB_DIRS["yoshiaki-comfy"] = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'js')

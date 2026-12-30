@@ -245,3 +245,30 @@
   - 配布予定なし、個人利用限定
 
 ---
+
+### YoshiakiInspyrenetRembg
+
+- **実装日**: 2026-12-30
+- **カスタムノードの機能の概要**:
+  - InSPyReNet（SwinB、1024×1024）で画像の背景を除去し、RGBAの`IMAGE`と、アルファと同じ値の`MASK`（被写体が1）を出力する
+  - [ComfyUI-Inspyrenet-Rembg](https://github.com/john-mnz/ComfyUI-Inspyrenet-Rembg)（`87ac452`）が`albumentations`/`albumentationsx`/`albucore`の衝突で読み込めなくなったため、[transparent-background](https://github.com/plemeri/transparent-background)（`6860e05`）の推論コードだけを取り込んで作り直したもの（どちらもMIT。LICENSEは`modules/yoshiaki_inspyrenet/`に同梱）
+  - 元の通常版とAdvancedを1ノードに統合。`use_threshold`=False（既定）が通常版（なめらかな縁＋`pymatting`の`estimate_foreground_ml`で前景色を補正）、Trueが元のAdvanced（`threshold`でアルファを0/1にする。前景色の補正なし）
+  - RGBA入力はアルファを捨ててRGBとして処理する
+  - 重みは`ckpt_base.pth`（約367MB）。フォルダ種別`inspyrenet`（`extra_model_paths.yaml`の指定 → `models/inspyrenet/`）→ `~/.transparent-background/`の順に探し、無ければ初回実行時に先頭のフォルダへ自動ダウンロードする（`.part`に書き、md5が合ったときだけ正式名にする）
+  - 詳細仕様は[docs/yoshiaki/InspyrenetRembg_Node_指示書.md](docs/yoshiaki/InspyrenetRembg_Node_指示書.md)
+- **備考**:
+  - `class_type`は`YoshiakiInspyrenetRembg`、表示名は`Yoshiaki Inspyrenet Rembg`、`CATEGORY`は`yoshiaki-comfy/image`、`NODE_VERSION = "1.0.0"`
+  - **変えてはいけない点**:
+    - バッチでも1枚ずつ推論する（モデル出力の正規化がテンソル全体の最小・最大を使うため、まとめると他の画像の影響を受ける）
+    - 縮小・拡大はPILのBILINEAR（torchの補間に変えると元ノードと結果が変わる）
+    - `load_models_gpu(..., force_full_load=True)`（モデルが`comfy.ops`を使っておらず、部分ロードに対応できない）
+    - `ImagePyramid.kernel`は`persistent=False`のバッファ（GPUへ一緒に移動させつつ、重みの`strict=True`読み込みを通すため）
+    - `pymatting`は関数内でimport（依存のnumbaのimportが重く、ComfyUIの起動を遅くしないため）
+  - 次のパッケージは使わない・importしない: `transparent_background`、`albumentations`、`albumentationsx`、`albucore`、`cv2`、`kornia`、`timm`、`easydict`、`wget`、`gdown`
+  - 元ノードの`torchscript_jit`は付けていない（torch 2.16.0で`torch.jit.load`/`trace`が無くなっているため）。`fast`/`base-nightly`モード、動的リサイズ、背景色の合成も対象外
+  - モデルは一度読んだらプロセス内で保持し、VRAMの出し入れはComfyUIに任せる
+  - 元ノードとは`class_type`が違うため、既存ワークフローの`InspyrenetRembg`/`InspyrenetRembgAdvanced`は手で差し替える
+  - 新規pip依存: `pymatting`。無い環境や読み込み失敗時はこのノードだけ登録されない（ルート`__init__.py`で`try`）
+  - 配布予定なし、個人利用限定
+
+---

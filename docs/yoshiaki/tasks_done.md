@@ -24,6 +24,26 @@
 
 ---
 
+## タスク: YoshiakiInspyrenetRembg（InSPyReNetによる背景除去）を追加する
+
+- **完了日**: 2026-12-30
+- **動作確認**: ✅済み（2026-12-30 ユーザーが実機確認）
+- **新規ファイル**:
+  - `modules/yoshiaki_inspyrenet/` : ノード本体と推論コード（指示書の参照コードを無変更で配置。LICENSE 2ファイルを含む）
+  - `docs/yoshiaki/InspyrenetRembg_Node_指示書.md` : 指示書
+- **修正ファイル**:
+  - `__init__.py` : ノード登録を追加（失敗してもこのノードだけ無効になる）
+  - `requirements.txt` : `pymatting`を追加
+  - `CLAUDE.md` / `README.md` : 説明を追記
+- **変更内容**:
+  - ComfyUI-Inspyrenet-Rembg が`albumentations`系の衝突で読み込めなくなったため、推論コードだけを取り込んで1ノードに作り直した
+- **備考**:
+  - `comfyui-igpu`コンテナ（ComfyUI 0.50.0、Radeon 8060S、`--highvram`）で確認したこと: `verify.py`の差がsoft・hardとも0、バッチと単体の結果が一致、RGBA入力、重みの自動ダウンロード、再起動後の読み込みと既存ノードの欠けなし、SDXL生成→背景除去→JXL保存を3回連続で実行してエラーなし（重みの読み込みは1回だけ）、`/free`でモデルを退避した後の再実行、保存したJXLがRGBAで透過を保持
+  - `extra_model_paths.yaml`は変更していないため、重みは`/app/models/inspyrenet/`に入っている
+  - 比較用の`verify/`と`modules/inspyrenet_reference.zip`はリポジトリに入れない
+
+---
+
 ## タスク: YoshiakiLLMCaptionGeneratorに固定文言（タグ・自然文の前後）の追加欄を付ける
 
 - **完了日**: 2026-12-29
